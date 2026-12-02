@@ -1,0 +1,461 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nomad Micro-RV 3D</title>
+<style>
+html,body{margin:0;height:100%;background:#e9eef2;font-family:-apple-system,system-ui,sans-serif;overflow:hidden}
+#ui{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(12px + env(safe-area-inset-bottom));display:flex;gap:6px;padding:6px;border-radius:22px;z-index:5}
+.glass{background:rgba(255,255,255,.12);-webkit-backdrop-filter:blur(18px) saturate(1.8);backdrop-filter:blur(18px) saturate(1.8);border:1px solid rgba(255,255,255,.55);box-shadow:0 6px 24px rgba(0,0,0,.12),inset 0 1px 0 rgba(255,255,255,.6)}
+button{font-size:15px;padding:9px 13px;border-radius:14px;border:1px solid rgba(255,255,255,.6);background:rgba(255,255,255,.35);color:#0f2350;font-weight:600;white-space:nowrap}
+button.on{background:rgba(31,63,134,.82);color:#fff;border-color:rgba(31,63,134,.9)}
+#info{position:fixed;top:calc(8px + env(safe-area-inset-top));left:8px;max-width:calc(100% - 16px);box-sizing:border-box;font-size:13px;color:#14213d;padding:6px 12px;border-radius:14px;z-index:5;text-shadow:0 1px 0 rgba(255,255,255,.5)}
+#info .more{display:none}#info.open .more{display:inline}
+.pop{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(70px + env(safe-area-inset-bottom));width:min(94vw,440px);box-sizing:border-box;padding:10px;border-radius:20px;display:none;flex-wrap:wrap;gap:6px;justify-content:center;z-index:6;max-height:46vh;overflow:auto}
+.pop.open{display:flex}
+.pop label.ck{flex:1 1 45%;display:flex;align-items:center;gap:7px;font-size:14px;font-weight:600;color:#0f2350;padding:6px 8px;border-radius:12px;background:rgba(255,255,255,.14);text-shadow:0 1px 1px rgba(255,255,255,.7)}
+.pop label.ck input{transform:scale(1.2);margin:0}
+.pop .slide{flex:1 1 100%;display:flex;align-items:center;justify-content:center;gap:6px;font-size:14px;font-weight:600;color:#0f2350}
+</style>
+<script type="importmap">{"imports":{
+ "three":"https://unpkg.com/three@0.160.0/build/three.module.js",
+ "three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/",
+ "three-mesh-bvh":"https://unpkg.com/three-mesh-bvh@0.7.6/build/index.module.js",
+ "three-bvh-csg":"https://unpkg.com/three-bvh-csg@0.0.16/build/index.module.js"}}</script>
+</head><body>
+<div id="info" class="glass"><b>Nomad Micro-RV</b> · 7.5 ft long · 3 ft body (wheels in outside fenders) · 4 ft 8 in tall · full-width front seat + rear bench fold into one even 6 ft bed. Drag to spin, pinch to zoom.</div>
+<div id="ui" class="glass">
+ <button data-m="drive" class="on">Driving</button>
+ <button data-m="day">Daytime</button>
+ <button data-m="bed">Bed</button>
+ <button data-m="dog">Dog</button>
+ <button id="doors">Doors open</button>
+ <button id="xray">See inside</button>
+ <button id="top">Top view</button>
+ <button id="side">Side view</button>
+ <button id="drv">Driver view</button>
+ <button id="dims" class="on">Sizes</button>
+ <button id="rear">Back: cargo box</button>
+ <label style="display:flex;align-items:center;gap:6px;font-size:15px">Front seat: back <input id="seatSlide" type="range" min="-6" max="6" step="0.5" value="0" style="width:140px"> forward</label>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
+import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+import {Brush,Evaluator,SUBTRACTION,INTERSECTION,ADDITION} from 'three-bvh-csg';
+
+// inches. x forward, y up, z toward the door side
+const W=36,BELT=29,RH=52,CT=3;  // RH = roof height, CT = cushion thickness
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0xe9eef2);
+const cam=new THREE.PerspectiveCamera(35,innerWidth/innerHeight,1,3000); cam.position.set(70,70,215);
+const r=new THREE.WebGLRenderer({antialias:true}); r.setPixelRatio(Math.min(devicePixelRatio,2));
+r.setSize(innerWidth,innerHeight); r.shadowMap.enabled=true; r.shadowMap.type=THREE.PCFSoftShadowMap;
+r.toneMapping=THREE.ACESFilmicToneMapping; r.toneMappingExposure=1.05; r.localClippingEnabled=true; document.body.appendChild(r.domElement);
+scene.environment=new THREE.PMREMGenerator(r).fromScene(new RoomEnvironment(),.04).texture;
+const ctl=new OrbitControls(cam,r.domElement); ctl.target.set(-14,28,0); ctl.enableDamping=true; ctl.maxPolarAngle=Math.PI/2-.02; ctl.update();
+scene.add(new THREE.HemisphereLight(0xffffff,0x9aa4ae,.6));
+const sun=new THREE.DirectionalLight(0xffffff,1.8); sun.position.set(70,170,110); sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048); Object.assign(sun.shadow.camera,{left:-110,right:110,top:110,bottom:-110}); scene.add(sun);
+const ground=new THREE.Mesh(new THREE.CircleGeometry(400,64),new THREE.MeshStandardMaterial({color:0xb7b9b6,roughness:.95}));
+ground.rotation.x=-Math.PI/2; ground.receiveShadow=true; scene.add(ground);
+const LIFT=4; ground.position.y=-LIFT;   // body raised 4 in on taller tires for ground clearance (Matt 12/2)
+
+const above=new THREE.Plane(new THREE.Vector3(0,1,0),-BELT), below=new THREE.Plane(new THREE.Vector3(0,-1,0),BELT);
+const cut=new THREE.Plane(new THREE.Vector3(0,-1,0),RH-8);
+const std=(o)=>new THREE.MeshPhysicalMaterial(o);
+const M={
+ blue:std({color:0x1d3c8a,metalness:.55,roughness:.28,clearcoat:1,clearcoatRoughness:.08,clippingPlanes:[above],side:THREE.DoubleSide}),
+ silver:std({color:0xc3c7cc,metalness:.75,roughness:.3,clearcoat:.6,clippingPlanes:[below],side:THREE.DoubleSide}),
+ glass:std({color:0x1b232c,metalness:.1,roughness:.04,transparent:true,opacity:.55,clearcoat:1,side:THREE.DoubleSide}),
+ solar:std({color:0x0e1626,metalness:.4,roughness:.18,clearcoat:1}),
+ tire:std({color:0x161616,roughness:.85}),
+ rim:std({color:0x2a2c2f,metalness:.8,roughness:.3}),
+ trim:std({color:0x1c1d20,roughness:.5}),
+ cush:std({color:0xb9b6b0,roughness:.95}),
+ inner:std({color:0xe8e4dc,roughness:.9,side:THREE.BackSide}),
+ floor:std({color:0x6b625a,roughness:.8}),
+ wood:std({color:0x9b6b3f,roughness:.6}),
+ lamp:std({color:0xffffff,emissive:0xdfe8ff,emissiveIntensity:1.2}),
+ skin:std({color:0xc49a78,roughness:.7}), hood:std({color:0x1c2233,roughness:.9}), pants:std({color:0x8a8d90,roughness:.9}), shoe:std({color:0xf2f2f2,roughness:.6}),
+};
+for(const [k,m] of Object.entries(M)) m.name=k;   // names carry into the Blender export
+
+// ---- body profile traced from your pictures (side view) ----
+function profile(i=0){
+  const s=new THREE.Shape();
+  s.moveTo(-27+i,6+i);
+  s.lineTo(42.5-i,6+i);
+  s.quadraticCurveTo(46.3-i,6+i,46.3-i,14);
+  s.quadraticCurveTo(47.5-i,28,44-i,34);
+  s.lineTo(35-i,RH-5-i);
+  s.quadraticCurveTo(32-i,RH-i,26-i,RH-i);
+  s.lineTo(-24+i,RH-i);
+  s.quadraticCurveTo(-31+i,RH-i,-31+i,RH-7-i);
+  s.lineTo(-31+i,12+i);
+  s.quadraticCurveTo(-31+i,6+i,-27+i,6+i);
+  return s;
+}
+function shellGeo(i,depth,bevel){
+  const g=new THREE.ExtrudeGeometry(profile(i),{depth,bevelEnabled:true,bevelThickness:bevel,bevelSize:bevel,bevelSegments:8,curveSegments:24});
+  g.translate(0,0,-depth/2); return g;
+}
+const ev=new Evaluator(); ev.useGroups=false;
+const brush=(g,x=0,y=0,z=0)=>{const b=new Brush(g); b.position.set(x,y,z); b.updateMatrixWorld(); return b;};
+const boxB=(x0,x1,y0,y1,z0,z1,rad=2)=>brush(new RoundedBoxGeometry(x1-x0,y1-y0,z1-z0,4,rad),(x0+x1)/2,(y0+y1)/2,(z0+z1)/2);
+const cyl=(rad,len,x,y,z)=>{const b=new Brush(new THREE.CylinderGeometry(rad,rad,len,40)); b.rotation.x=Math.PI/2; b.position.set(x,y,z); b.updateMatrixWorld(); return b;};
+
+let shell=ev.evaluate(brush(shellGeo(0,W-8,4)),brush(shellGeo(2,W-8,2.2)),SUBTRACTION);
+const AX=[-20,34], TR=10, WR=TR-LIFT, ARCH=TR+2;   // 20 in tall, thin tires, 2 in clearance all around
+const FLOORY=7.5;  // low flat floor, no wheel wells inside
+const ZO=W/2+6, ZI=W/2-8;
+const glass={};
+function cutWin(name,b){ glass[name]=ev.evaluate(shell,b,INTERSECTION).geometry; shell=ev.evaluate(shell,b,SUBTRACTION); }
+// rear quarter windows removed (Matt 12/2)
+cutWin('sd',boxB(-17,9,30.5,RH-4,ZI,ZO,3));   cutWin('mL',boxB(-17,9,30.5,RH-4,-ZO,-ZI,3));
+cutWin('fd',boxB(13,33.5,30.5,RH-5,ZI,ZO,3));   cutWin('fL',boxB(13,33.5,30.5,RH-5,-ZO,-ZI,3));
+{ const b=brush(new RoundedBoxGeometry(30,26,W-6,4,4)); b.position.set(41,RH-14,0); b.rotation.z=.42; b.updateMatrixWorld(); cutWin('ws',b); }
+// back window removed (Matt 12/2): back wall is storage now
+// doors on BOTH sides: front door hinged at the front x[12,35.5], rear suicide door hinged at the back x[-19,10]
+const DSILL=WR+ARCH+.6;   // door bottom over the wheels sits just above the fender top, so the doors swing clear of fenders and tires
+const doorCut=(x0,x1,sg,lx0,lx1)=>{ const z0=sg>0?W/2-10:-W/2-10, z1=sg>0?W/2+10:-W/2+10;
+  return ev.evaluate(boxB(x0,x1,DSILL,RH-2.5,z0,z1,2),boxB(lx0,lx1,7.5,DSILL+3,z0,z1,2),ADDITION); };   // low part only between the wheels
+const doorGeo={};
+for(const sg of [1,-1]){ const fdB=doorCut(11,35.5,sg,11,AX[1]-ARCH-2), sdB=doorCut(-19,11,sg,AX[0]+ARCH+3,11);   // doors meet: no pillar, one big opening
+  doorGeo[sg]={fd:ev.evaluate(shell,fdB,INTERSECTION).geometry, sd:ev.evaluate(shell,sdB,INTERSECTION).geometry};
+  shell=ev.evaluate(shell,fdB,SUBTRACTION); shell=ev.evaluate(shell,sdB,SUBTRACTION); }
+// hatchback in the back wall, hinged at the roof
+const hB=boxB(-42,-29,10,RH-2,-(W/2-5),W/2-5,3);
+const hatchGeo=ev.evaluate(shell,hB,INTERSECTION).geometry; shell=ev.evaluate(shell,hB,SUBTRACTION);
+// foot dip: a real pocket in the floor under the dash (the hull bottom stays 2.5 in thick below it)
+const DIPB=()=>boxB(34.2,45.2,4.5,8.2,-13,13,1);
+shell=ev.evaluate(shell,DIPB(),SUBTRACTION);
+const two=(geo,parent)=>{ for(const m of [M.blue,M.silver]){ const me=new THREE.Mesh(geo,m); me.castShadow=me.receiveShadow=true; parent.add(me);} };
+const body=new THREE.Group(); scene.add(body);
+two(shell.geometry,body);
+const lining=new THREE.Mesh(ev.evaluate(brush(shellGeo(2.3,W-8,2)),DIPB(),ADDITION).geometry,M.inner); body.add(lining);
+for(const k of ['ws']) body.add(new THREE.Mesh(glass[k],M.glass));
+
+const doors=[];
+for(const sg of [1,-1]){
+  const fdG=new THREE.Group(); fdG.position.set(35.5,0,sg*W/2); scene.add(fdG);
+  const fdIn=new THREE.Group(); fdIn.position.set(-35.5,0,-sg*W/2); fdG.add(fdIn);
+  two(doorGeo[sg].fd,fdIn); fdIn.add(new THREE.Mesh(glass[sg>0?'fd':'fL'],M.glass));
+  const sl=new THREE.Group(); sl.position.set(-19,0,sg*W/2); scene.add(sl);   // rear suicide door, hinged at its back edge
+  const slIn=new THREE.Group(); slIn.position.set(19,0,-sg*W/2); sl.add(slIn);
+  two(doorGeo[sg].sd,slIn); slIn.add(new THREE.Mesh(glass[sg>0?'sd':'mL'],M.glass));
+  const handle=(x,y,parent)=>{const m=new THREE.Mesh(new RoundedBoxGeometry(5,1.2,1,3,.5),M.trim); m.position.set(x,y,sg*(W/2+.4)); parent.add(m);};
+  handle(15,33,fdIn); handle(7,33,slIn);
+  doors.push({sg,fdG,sl});
+}
+const sp=new THREE.Mesh(new RoundedBoxGeometry(46,.8,W-6,3,.4),M.solar); sp.position.set(1,RH+4.2,0); body.add(sp);
+const spLines=new THREE.Group(); body.add(spLines);
+for(let i=0;i<7;i++){const l=new THREE.Mesh(new THREE.BoxGeometry(.25,.9,W-7),std({color:0x3a4660,metalness:.6})); l.position.set(-19+i*6.8,RH+4.3,0); spLines.add(l);}
+for(const [x,ry] of [[50.6,Math.PI/2],[-36.3,-Math.PI/2]]){const pl=new THREE.Mesh(new RoundedBoxGeometry(.4,4,10,2,.15),std({color:0xf4f4f4,roughness:.4})); pl.position.set(x,15,0); body.add(pl);}
+const bump=new THREE.Mesh(new RoundedBoxGeometry(4,5,W+2,4,2),M.trim); bump.position.set(48.7,9,0); body.add(bump);
+const rbump=new THREE.Mesh(new RoundedBoxGeometry(4,5,W+2,4,2),M.trim); rbump.position.set(-33.5,9,0); body.add(rbump);
+for(const z of [-W/2+3,W/2-3]){
+  const chrome=std({color:0xdddddd,metalness:1,roughness:.12});
+  const ring=new THREE.Mesh(new THREE.TorusGeometry(3.3,.55,14,40),chrome); ring.rotation.y=Math.PI/2; ring.position.set(50.7,25,z*.62); body.add(ring);
+  const lens=new THREE.Mesh(new THREE.SphereGeometry(3.1,28,18,0,Math.PI),std({color:0xffffff,emissive:0xfff3d6,emissiveIntensity:1.6,transmission:.2,roughness:.05})); lens.rotation.y=Math.PI/2; lens.scale.set(1,1,.45); lens.position.set(49.9,25,z*.62); body.add(lens);   // shallow dome, sits proud of the nose skin
+  const turn=new THREE.Mesh(new RoundedBoxGeometry(1,1.6,4,2,.6),std({color:0xffa31a,emissive:0x995500})); turn.position.set(50.8,19,z*.62); body.add(turn);
+  const beam=new THREE.SpotLight(0xfff2d0,40,140,.45,.6,1.4); beam.position.set(51.8,25,z*.62); beam.target.position.set(140,0,z*.62); body.add(beam,beam.target);
+  const tl=new THREE.Mesh(new RoundedBoxGeometry(1.5,8,3,3,.7),std({color:0xaa1111,emissive:0x550000})); tl.position.set(-35.2,30,z*.95); body.add(tl);
+  const mir=new THREE.Mesh(new RoundedBoxGeometry(3,4.5,2,3,.9),M.trim); mir.position.set(37,38,(W/2+4.5)*Math.sign(z)); body.add(mir);
+  const arm=new THREE.Mesh(new THREE.CylinderGeometry(.35,.35,5,8),M.trim); arm.rotation.x=Math.PI/2; arm.position.set(37.6,37.4,(W/2+2)*Math.sign(z)); body.add(arm);
+  const wip=new THREE.Mesh(new THREE.BoxGeometry(.5,.5,12),M.trim); wip.position.set(48.6,35.6,z*.42); wip.rotation.set(0,0,.98); body.add(wip);   // parked on the outside of the glass
+}
+M.fender=std({color:0x1d3c8a,metalness:.55,roughness:.28,clearcoat:1,side:THREE.DoubleSide});
+for(const x of AX) for(const z of [-W/2-3,W/2+3]){
+  const g=new THREE.Group(); g.position.set(x,WR,z); scene.add(g);
+  const t=new THREE.Mesh(new THREE.TorusGeometry(TR-1.4,1.4,20,64),M.tire); t.castShadow=true; g.add(t);
+  const t2=new THREE.Mesh(new THREE.CylinderGeometry(TR-.6,TR-.6,2.6,48),M.tire); t2.rotation.x=Math.PI/2; g.add(t2);
+  const rim=new THREE.Mesh(new THREE.CylinderGeometry(TR-3.4,TR-3.4,2.8,40),M.rim); rim.rotation.x=Math.PI/2; g.add(rim);
+  for(let k=0;k<5;k++){const sp5=new THREE.Mesh(new THREE.BoxGeometry(.8,2*(TR-3.4),.5),std({color:0x55595e,metalness:.8,roughness:.3})); sp5.rotation.z=k*Math.PI*2/5; sp5.position.z=1.5*Math.sign(z); g.add(sp5);}
+  // fender outside the body, 2 in over the tire, with a strut back to the body
+  const fen=new THREE.Mesh(new THREE.CylinderGeometry(ARCH,ARCH,6,40,1,true,Math.PI-1.35,2.7),M.fender); fen.rotation.x=Math.PI/2; fen.position.set(x,WR,z); fen.castShadow=true; scene.add(fen);
+  const strut=new THREE.Mesh(new RoundedBoxGeometry(6,2,4,2,.8),M.trim); strut.position.set(x,WR,z-Math.sign(z)*3); scene.add(strut);
+}
+const floor=new THREE.Mesh(new RoundedBoxGeometry(60,1,W-10,2,.4),M.floor); floor.position.set(4,FLOORY-.5,0); floor.receiveShadow=true; body.add(floor);
+const dip=new THREE.Mesh(new RoundedBoxGeometry(11,1,W-10,2,.4),M.floor); dip.position.set(39.5,FLOORY-3.5,0); body.add(dip);   // foot dip under the dash
+const dipWall=new THREE.Mesh(new THREE.BoxGeometry(.6,3,W-10),M.floor); dipWall.position.set(34,FLOORY-2,0); body.add(dipWall);
+const dash=new THREE.Mesh(new RoundedBoxGeometry(6.5,8,W-10,4,3),M.trim); dash.position.set(38.2,31.5,0); body.add(dash);   // dash up and forward: knee room for a 6 ft driver
+const SWC=[31.5,34.5], SWT=-.44;   // steering wheel hub, tilt (top leans forward like a real car)
+const swG=new THREE.Group(); swG.position.set(SWC[0],SWC[1],0); swG.rotation.z=SWT; body.add(swG);
+const sw=new THREE.Mesh(new THREE.TorusGeometry(6,.8,14,40),M.trim); sw.rotation.y=Math.PI/2; swG.add(sw);
+const col=new THREE.Mesh(new THREE.CylinderGeometry(.9,.9,7.5,12),M.trim); col.position.set(3.4,0,0); col.rotation.z=Math.PI/2; swG.add(col);   // column runs from the hub into the dash
+
+// ---- seats: front seat is full width, same as the back bench, so the bed is even ----
+const SEAT=13, ZIN=W/2-4, SW=ZIN*2, BASEH=SEAT-CT-FLOORY, BASEY=(SEAT-CT+FLOORY)/2;
+const cushion=(lx,ly,lz)=>{const m=new THREE.Mesh(new RoundedBoxGeometry(lx,ly,lz,6,Math.min(1.4,ly/2-.05)),M.cush); m.castShadow=m.receiveShadow=true; return m;};
+const benchBase=new THREE.Mesh(new RoundedBoxGeometry(18,BASEH,SW,3,.5),M.trim); benchBase.position.set(-2,BASEY,0); scene.add(benchBase);
+const benchCush=cushion(18,CT,SW); scene.add(benchCush);
+const bbPivot=new THREE.Group(); scene.add(bbPivot); const bb=cushion(18,CT,SW); bb.position.x=9; bbPivot.add(bb);
+const seatRail=new THREE.Group(); scene.add(seatRail);
+const dBase=new THREE.Mesh(new RoundedBoxGeometry(14,BASEH,SW-4,3,.5),M.trim); dBase.position.set(22,BASEY,0); seatRail.add(dBase);
+const dCush=cushion(18,CT,SW); dCush.position.set(22,SEAT-CT/2,0); seatRail.add(dCush);
+const dPivot=new THREE.Group(); dPivot.position.set(13,SEAT,0); seatRail.add(dPivot); const dBack=cushion(20,CT,SW); dBack.position.x=-10; dPivot.add(dBack);
+for(const z of [-8,8]){const rl=new THREE.Mesh(new RoundedBoxGeometry(28,1,1.6,2,.4),M.rim); rl.position.set(22,FLOORY+.6,z); scene.add(rl);}
+let seatOff=0; document.getElementById('seatSlide').oninput=e=>{seatOff=+e.target.value;};
+const table=new THREE.Group(); scene.add(table);
+const tTop=new THREE.Mesh(new RoundedBoxGeometry(14,1,18,3,.45),M.wood); tTop.position.set(-6,SEAT+10,0); table.add(tTop);
+const post=new THREE.Mesh(new THREE.CylinderGeometry(.8,.8,SEAT+10-FLOORY,16),M.rim); post.position.set(-6,(SEAT+10+FLOORY)/2,0); table.add(post);
+const shades=new THREE.Group(); body.add(shades);
+for(const z of [-1,1]) for(const [x0,x1] of [[-17,9],[13,33.5]]){const s=new THREE.Mesh(new THREE.PlaneGeometry(x1-x0,RH-34),std({color:0xd9d6cf,roughness:.9,side:THREE.DoubleSide})); s.position.set((x0+x1)/2,(30.5+RH-4)/2,z*(W/2-1.5)); shades.add(s);}
+
+// ---- people: one standing outside for scale, one inside sitting / lying ----
+function limb(parent,mat,r,a,b){ // capsule from point a to point b
+  const A=new THREE.Vector3(...a),B=new THREE.Vector3(...b),len=A.distanceTo(B);
+  const m=new THREE.Mesh(new THREE.CapsuleGeometry(r,Math.max(.1,len),8,16),mat);
+  m.position.copy(A).add(B).multiplyScalar(.5);
+  m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),B.clone().sub(A).normalize()); m.castShadow=true; parent.add(m); return m;
+}
+function headAt(parent,p){const h=new THREE.Mesh(new THREE.SphereGeometry(4.6,24,18),M.skin); h.position.set(...p); h.castShadow=true; parent.add(h);
+  const hair=new THREE.Mesh(new THREE.SphereGeometry(4.8,24,18,0,Math.PI*2,0,Math.PI/2.2),std({color:0x2a1d15,roughness:.9})); hair.position.set(...p); parent.add(hair); return h;}
+const man=new THREE.Group(); man.position.set(-62,-LIFT,28); man.rotation.y=.25;   // stands right beside the back, same depth as the body side, so the size compare is fair (Matt 12/2)
+scene.add(man);
+for(const z of [-3.2,3.2]){ limb(man,M.pants,2.7,[0,3,z],[0,33,z]); limb(man,M.shoe,2,[-1,1.5,z],[3,1.5,z]); }
+limb(man,M.hood,7,[0,38,0],[0,52,0]); for(const z of [-9.3,9.3]) limb(man,M.hood,2.2,[0,55,z],[1,34,z]);
+headAt(man,[0,64.5,0]);
+const K=72/69.1;   // every guy is 6 ft (72 in); the base figure was 69.1 in
+// sitting in the front seat, hands on the wheel
+const sitter=new THREE.Group(); seatRail.add(sitter);
+{ // built in real 6 ft sizes (thigh 17.5 in, shin 17.5 in) in world inches, then mapped into the group (it is scaled by K around the hip)
+  const HIP=[18,SEAT+3], Lp=p=>[HIP[0]+(p[0]-HIP[0])/K, HIP[1]+(p[1]-HIP[1])/K, p[2]/K], Lr=r=>r/K;
+  const lw=(m,r,a,b)=>limb(sitter,m,Lr(r),Lp(a),Lp(b));
+  for(const z of [-4.2,4.2]){ lw(M.pants,2.9,[18,SEAT+3,z],[34.3,SEAT+9.4,z*1.05]);            // thigh, under the wheel rim
+    lw(M.pants,2.6,[34.3,SEAT+9.4,z*1.05],[41.6,8.2,z*1.05]);                                   // shin down into the foot dip
+    lw(M.shoe,2,[41,7.4,z*1.05],[42.4,13,z*1.05]); }                                         // foot on the dip, toes up like on a pedal
+  lw(M.hood,5.4,[18.8,SEAT+6.5,0],[16,SEAT+22,0]);                                               // torso resting on the backrest
+  for(const z of [-8.9,8.9]){ const hz=Math.sign(z)*6.3;
+    lw(M.hood,2.2,[16.6,SEAT+26,z],[24.2,SEAT+18.5,z*.95]);                                      // upper arm
+    lw(M.hood,2,[24.2,SEAT+18.5,z*.95],[SWC[0]-.4,SWC[1]+.2,hz]); }                              // forearm, hand at 9 and 3 on the rim
+  headAt(sitter,Lp([15.6,SEAT+32.2,0])).scale.setScalar(1); }
+// lying on the bed, head at the back, feet toward the dash
+const sleeper=new THREE.Group(); scene.add(sleeper);
+{ // a 6 ft person lying on his back on the floor bed (bed top = FLOORY+CT), head at the back, feet in the foot dip
+  const T=FLOORY+CT;
+  headAt(sleeper,[-23,T+4.8,0]);
+  limb(sleeper,M.skin,2,[-18.5,T+4.5,0],[-16,T+5,0]);                          // neck
+  limb(sleeper,M.hood,6.3,[-11,T+6.3,0],[1,T+6.3,0]);                          // torso
+  for(const z of [-10,10]){ limb(sleeper,M.hood,2.2,[-14,T+3,z],[-2,T+2.4,z*1.02]); limb(sleeper,M.hood,2,[-2,T+2.4,z*1.02],[8,T+2.2,z]); }
+  for(const z of [-4.5,4.5]){ limb(sleeper,M.pants,3,[3,T+3.2,z],[21,T+3,z]); limb(sleeper,M.pants,2.6,[21,T+3,z],[38,T+2.7,z]);
+    limb(sleeper,M.shoe,2.2,[40,T+2.2,z],[41.5,T+6.5,z]); }                    // shoes, toes up
+}
+sleeper.visible=false;
+// second person on the back bench
+const rider=new THREE.Group(); scene.add(rider);
+const hood2=std({color:0x7a2e2e,roughness:.9});
+for(const z of [-4,4]){ limb(rider,M.pants,2.8,[-22,SEAT+3,z],[-11,SEAT+3.5,z]); limb(rider,M.pants,2.5,[-11,SEAT+3.5,z],[-9,FLOORY+2.6,z]); limb(rider,M.shoe,2,[-10,FLOORY+1.8,z],[-6,FLOORY+1.8,z]); }
+limb(rider,hood2,5.2,[-20.5,SEAT+6,0],[-22.5,SEAT+21,0]);
+for(const z of [-8.5,8.5]){ limb(rider,hood2,2.1,[-22.5,SEAT+25,z],[-19,SEAT+14,z*.9]); limb(rider,hood2,2,[-19,SEAT+14,z*.9],[-12,SEAT+6,z*.6]); }
+headAt(rider,[-23,SEAT+31,0]);
+// make every guy 6 ft (72 in); model was 69.1 in (K is set above the people)
+man.scale.setScalar(K);
+rider.scale.setScalar(K); rider.position.set(-22-(-22)*K+14,(SEAT+3)-(SEAT+3)*K,0);
+sitter.scale.setScalar(K); sitter.position.set(18-18*K,(SEAT+3)-(SEAT+3)*K,0);      // grow around the hips so he stays in the seat
+
+// ---- back carrier on a hitch: cargo box or bike rack ----
+const rearG=new THREE.Group(); scene.add(rearG);
+const hitch=new THREE.Mesh(new RoundedBoxGeometry(14,2,2,2,.4),M.trim); hitch.position.set(-41,11,0); rearG.add(hitch);
+const tray=new THREE.Mesh(new RoundedBoxGeometry(14,1.2,W-4,2,.4),M.trim); tray.position.set(-47,12.5,0); rearG.add(tray);
+const cargo=new THREE.Group(); rearG.add(cargo);
+const boxMat=std({color:0x1d3c8a,metalness:.55,roughness:.28,clearcoat:1});
+const cb=new THREE.Mesh(new RoundedBoxGeometry(13,16,W-6,6,3),boxMat); cb.position.set(-47,21.5,0); cb.castShadow=true; cargo.add(cb);
+const lid=new THREE.Mesh(new RoundedBoxGeometry(13.4,1.2,W-5.6,4,.5),M.silver.clone()); lid.material.clippingPlanes=[]; lid.position.set(-47,29.4,0); cargo.add(lid);
+for(const z of [-11,11]){ const btl=new THREE.Mesh(new RoundedBoxGeometry(.8,3,5,2,.35),std({color:0xaa1111,emissive:0x550000})); btl.position.set(-53.7,23,z); cargo.add(btl); }   // tail lights on the box, the car's own are behind it
+const bikeG=new THREE.Group(); rearG.add(bikeG); bikeG.visible=false;
+const post2=new THREE.Mesh(new THREE.CylinderGeometry(.8,.8,22,12),M.trim); post2.position.set(-45,23,0); bikeG.add(post2);
+const bar=new THREE.Mesh(new THREE.CylinderGeometry(.6,.6,W,10),M.trim); bar.rotation.x=Math.PI/2; bar.position.set(-45,33,0); bikeG.add(bar);
+const bike=new THREE.Group(); bike.position.set(-49,13,0); bike.rotation.y=Math.PI/2; bikeG.add(bike);
+const tireM=std({color:0x151515,roughness:.8}), frameM=std({color:0xd64a1a,metalness:.4,roughness:.35});
+for(const x of [-20,20]){const t=new THREE.Mesh(new THREE.TorusGeometry(13,1,10,40),tireM); t.position.set(x,13,0); bike.add(t);}
+const seg=(a,b,r=.8,m=frameM)=>{const A=new THREE.Vector3(...a),B=new THREE.Vector3(...b);const c=new THREE.Mesh(new THREE.CylinderGeometry(r,r,A.distanceTo(B),10),m);c.position.copy(A).add(B).multiplyScalar(.5);c.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),B.clone().sub(A).normalize());bike.add(c);};
+seg([-20,13,0],[-2,13,0]); seg([-2,13,0],[-6,30,0]); seg([-6,30,0],[14,30,0]); seg([14,30,0],[-2,13,0]); seg([-20,13,0],[-6,30,0]); seg([14,30,0],[20,13,0]); seg([14,30,0],[13,35,0]); seg([10,35,-5],[10,35,5],.6,M.trim); seg([-8,33,0],[-4,33,0],1.6,M.trim);
+let rearMode=0; document.getElementById('rear').onclick=e=>{rearMode=(rearMode+1)%3; if(rearMode!==2&&window.S){S.hatch=0;S.kitchen=0;window.__sync&&window.__sync();} cargo.visible=rearMode===0; bikeG.visible=rearMode===1; rearG.visible=rearMode!==2;
+  e.target.textContent=['Back: cargo box','Back: bike rack','Back: nothing'][rearMode];};
+
+// ---- back storage: overhead cabinet across the back wall, 18 in tall, above the bed ----
+const store=new THREE.Group(); body.add(store);
+const cabMat=std({color:0xeae6de,roughness:.55}), doorMat=std({color:0x9b6b3f,roughness:.45}), knob=std({color:0xc9ccd1,metalness:1,roughness:.2});
+const CT0=52, CB=CT0-18, CX0=-31, CX1=-31+14.4,   // 1.5 ft tall, 1.2 ft deep from the back wall
+     _u=0, CZ=W/2-3;
+const cab=new THREE.Mesh(new RoundedBoxGeometry(CX1-CX0,CT0-CB,CZ*2,3,.8),cabMat); cab.position.set((CX0+CX1)/2,(CT0+CB)/2,0); store.add(cab);
+const nD=3, dw=(CZ*2-1.2)/nD;
+for(let i=0;i<nD;i++){ const zc=-CZ+.6+dw*(i+.5);
+  const d=new THREE.Mesh(new RoundedBoxGeometry(.8,CT0-CB-2,dw-.6,3,.35),doorMat); d.position.set(CX1+.4,(CT0+CB)/2,zc); store.add(d);
+  const k=new THREE.Mesh(new THREE.CylinderGeometry(.55,.55,.7,20),knob); k.rotation.z=Math.PI/2; k.position.set(CX1+1.1,CB+2.2,zc); store.add(k);   // push-click latch
+  const slot=new THREE.Mesh(new RoundedBoxGeometry(.3,1.2,dw*.55,2,.2),std({color:0x2a2a2a})); slot.position.set(CX1+.85,CT0-2.4,zc); store.add(slot);  // finger pull
+}
+const led=new THREE.Mesh(new THREE.BoxGeometry(.6,.3,CZ*2-2),std({color:0xffffff,emissive:0xfff1c8,emissiveIntensity:1.5})); led.position.set(CX1-.4,CB-.2,0); store.add(led);
+const ledLight=new THREE.PointLight(0xfff1c8,6,40); ledLight.position.set(CX1+2,CB-2,0); store.add(ledLight);
+// side cubbies under the cabinet, against the back wall, above bed height
+for(const z of [-1,1]){ const cub=new THREE.Mesh(new RoundedBoxGeometry(CX1-CX0-1,8,6,3,.6),cabMat); cub.position.set((CX0+CX1)/2-.5,CB-6,z*(CZ-3)); store.add(cub);
+  const net=new THREE.Mesh(new THREE.PlaneGeometry(7,6),std({color:0x333333,transparent:true,opacity:.55,side:THREE.DoubleSide})); net.rotation.y=Math.PI/2; net.position.set(CX1-.4,CB-6,z*(CZ-3)); store.add(net); }
+
+// ---- backup camera that feeds the rearview mirror screen ----
+const camPod=new THREE.Mesh(new RoundedBoxGeometry(2,1.6,4,3,.6),M.trim); camPod.position.set(-34.6,RH-3,0); body.add(camPod);
+const camLens=new THREE.Mesh(new THREE.CylinderGeometry(.5,.5,.4,20),std({color:0x111122,metalness:.3,roughness:.05})); camLens.rotation.z=Math.PI/2; camLens.position.set(-35.7,RH-3,0); body.add(camLens);
+const rearCam=new THREE.PerspectiveCamera(70,10/3,1,2000); rearCam.position.set(-36.5,RH-3,0); rearCam.lookAt(-300,0,0);
+const rt=new THREE.WebGLRenderTarget(640,192); rt.texture.colorSpace=THREE.SRGBColorSpace;
+rt.texture.wrapS=THREE.RepeatWrapping; rt.texture.repeat.x=-1;            // flipped like a real mirror
+const mirScreen=new THREE.Mesh(new THREE.PlaneGeometry(10,3),new THREE.MeshBasicMaterial({map:rt.texture,toneMapped:false}));
+mirScreen.rotation.y=-Math.PI/2; mirScreen.position.set(29.4,RH-4.5,0); body.add(mirScreen);
+const mirFrame=new THREE.Mesh(new RoundedBoxGeometry(1,3.8,10.8,3,.5),M.trim); mirFrame.position.set(29.95,RH-4.5,0); body.add(mirFrame);
+const mirStem=new THREE.Mesh(new THREE.CylinderGeometry(.35,.35,3,8),M.trim); mirStem.position.set(30.2,RH-1.5,0); body.add(mirStem);
+window.__rear={rearCam,rt};
+
+// ---- a dog lying on the folded-flat back seat (Dog mode) ----
+const dog=new THREE.Group(); scene.add(dog); dog.visible=false;
+{ const fur=std({color:0xc8954e,roughness:.95}), dark=std({color:0x3a2616,roughness:.8}); const T=FLOORY+CT;
+  const part=(g,m,x,y,z,sx,sy,sz)=>{const o=new THREE.Mesh(g,m); o.position.set(x,y,z); o.scale.set(sx,sy,sz); o.castShadow=true; dog.add(o); return o;};
+  part(new THREE.CapsuleGeometry(5,14,8,16),fur,-15.5,T+5,0,1,1,1).rotation.z=Math.PI/2;           // body
+  part(new THREE.SphereGeometry(4.2,20,16),fur,-3.5,T+6.5,1.5,1.1,1,1);                       // head
+  part(new THREE.SphereGeometry(2.2,16,12),fur,0.5,T+5.4,1.8,1.4,.9,.9);                     // snout
+  part(new THREE.SphereGeometry(.8,12,10),dark,3.4,T+5.8,1.8,1,1,1);                         // nose
+  for(const z of [-1.6,4.6]) part(new THREE.SphereGeometry(2,14,10),dark,-4.5,T+8.8,z,.5,1.4,1);  // ears
+  for(const z of [-2.2,5.2]) part(new THREE.SphereGeometry(.55,10,8),dark,-.6,T+8,z*.55+.6,1,1,1); // eyes
+  for(const z of [-3,3]){ part(new THREE.CapsuleGeometry(1.4,8,6,10),fur,-4,T+1.4,z,1,1,1).rotation.z=Math.PI/2; } // front paws out
+  part(new THREE.CapsuleGeometry(2.6,7,6,10),fur,-22.5,T+2.6,4.5,1,1,1).rotation.z=Math.PI/2;   // back leg tucked
+  part(new THREE.CapsuleGeometry(1,10,6,10),fur,-26.5,T+2,-5.5,1,1,1).rotation.set(0,1.25,Math.PI/2);   // tail curled along the back wall // tail
+}
+
+// ---- hatchback (opens up from the roof hinge) + fold-out kitchen ----
+const hatchG=new THREE.Group(); hatchG.position.set(-35,RH-2,0); scene.add(hatchG);
+const hatchIn=new THREE.Group(); hatchIn.position.set(35,-(RH-2),0); hatchG.add(hatchIn); two(hatchGeo,hatchIn);
+const hHandle=new THREE.Mesh(new RoundedBoxGeometry(1,1.2,6,2,.5),M.trim); hHandle.position.set(-35.6,18,0); hatchIn.add(hHandle);
+const kit=new THREE.Group(); scene.add(kit);
+{ const wood=std({color:0xb98a55,roughness:.5}), steel=std({color:0xd7dade,metalness:1,roughness:.18}), blk=std({color:0x161616,roughness:.6});
+  const KW=W-12, KD=14, KY=36-LIFT;                     // counter 2 ft wide, 14 in deep, 36 in off the real ground
+  const top=new THREE.Mesh(new RoundedBoxGeometry(KD,1.2,KW,3,.4),wood); top.position.set(0,KY,0); kit.add(top);
+  const box=new THREE.Mesh(new RoundedBoxGeometry(KD-.4,6,KW-.4,3,.6),std({color:0xeae6de,roughness:.6})); box.position.set(0,KY-3.6,0); kit.add(box);
+  for(const z of [-KW/4,KW/4]){ const dr=new THREE.Mesh(new RoundedBoxGeometry(.4,4,KW/2-1.2,2,.3),wood); dr.position.set(-KD/2-.1,KY-3.6,z); kit.add(dr);
+    const pull=new THREE.Mesh(new RoundedBoxGeometry(.5,.5,3,2,.2),steel); pull.position.set(-KD/2-.5,KY-2.6,z); kit.add(pull); }
+  const burner=new THREE.Mesh(new THREE.CylinderGeometry(3.4,3.4,.5,32),blk); burner.position.set(-1,KY+.85,-KW/4); kit.add(burner);
+  const ring=new THREE.Mesh(new THREE.TorusGeometry(2,.25,8,32),steel); ring.rotation.x=Math.PI/2; ring.position.set(-1,KY+1.2,-KW/4); kit.add(ring);
+  const sink=new THREE.Mesh(new RoundedBoxGeometry(7,.6,8,3,.3),steel); sink.position.set(-1,KY+.4,KW/4); kit.add(sink);
+  const basin=new THREE.Mesh(new RoundedBoxGeometry(6,.4,7,3,.3),std({color:0x9aa0a6,metalness:1,roughness:.3})); basin.position.set(-1,KY+.55,KW/4); kit.add(basin);
+  const tap=new THREE.Mesh(new THREE.TorusGeometry(1.6,.3,8,20,Math.PI),steel); tap.position.set(4,KY+1.5,KW/4); tap.rotation.y=Math.PI/2; kit.add(tap);
+  const legs=new THREE.Group(); kit.add(legs); kit.userData.legs=legs;
+  for(const z of [-6,6]){ const rail=new THREE.Mesh(new RoundedBoxGeometry(17,1.2,1.6,2,.3),steel); rail.position.set(KD/2+7.5,KY-6.4,z); legs.add(rail);   // slide rails from the counter into the car
+    const stop=new THREE.Mesh(new RoundedBoxGeometry(1.6,3,2.4,2,.3),M.trim); stop.position.set(KD/2+15.2,KY-5.4,z); legs.add(stop); }
+  for(const z of [-KW/2+1,KW/2-1]){ const lg=new THREE.Mesh(new THREE.CylinderGeometry(.5,.5,KY-1+LIFT,10),steel); lg.position.set(-KD/2+1,(KY-1-LIFT)/2,z); legs.add(lg); }
+}
+function setRear(m){ rearMode=m; cargo.visible=m===0; bikeG.visible=m===1; rearG.visible=m!==2; document.getElementById('rear').textContent=['Back: cargo box','Back: bike rack','Back: nothing'][m]; }
+
+// ---- sizes in feet, measured off the model itself ----
+const ftin=v=>{let f=Math.floor(v/12),i=Math.round(v-f*12); if(i===12){f++;i=0;} return f+' ft'+(i?' '+i+' in':'');};
+function label(text){const c=document.createElement('canvas');c.width=640;c.height=128;const g=c.getContext('2d');
+  g.fillStyle='rgba(255,255,255,.3)';g.beginPath();g.roundRect(4,14,632,100,30);g.fill();g.lineWidth=4;g.strokeStyle='rgba(192,0,0,.45)';g.stroke();g.fillStyle='#c00000';g.font='900 66px -apple-system,Arial';g.textAlign='center';g.textBaseline='middle';g.fillText(text,320,66);
+  const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:(()=>{const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return t;})(),depthTest:false,toneMapped:false,transparent:true,opacity:.7})); sp.scale.set(26,5.2,1); sp.renderOrder=10; return sp;}
+const dims=new THREE.Group(); scene.add(dims); const bedDims=new THREE.Group(); scene.add(bedDims);
+const lineMat=new THREE.LineBasicMaterial({color:0xc00000,depthTest:false,toneMapped:false,transparent:true,opacity:.5});
+function dim(a,b,text,tick,grp=dims){const A=new THREE.Vector3(...a),B=new THREE.Vector3(...b),T=new THREE.Vector3(...tick);
+  const pts=[A,B,A.clone().add(T),A.clone().sub(T),B.clone().add(T),B.clone().sub(T)];
+  const g=new THREE.BufferGeometry().setFromPoints([pts[0],pts[1],pts[2],pts[3],pts[4],pts[5]]); g.setIndex([0,1,2,3,4,5]);
+  const l=new THREE.LineSegments(g,lineMat); l.renderOrder=9; grp.add(l); const sp=label(text); sp.position.copy(A).add(B).multiplyScalar(.5); grp.add(sp); return sp;}
+scene.updateMatrixWorld(true);
+const bbox=new THREE.Box3().setFromObject(body); const shellBox=new THREE.Box3().setFromBufferAttribute(shell.geometry.attributes.position);
+const L=bbox.max.x-bbox.min.x, Hh=bbox.max.y, Wb=shellBox.max.z-shellBox.min.z, Ww=2*(W/2+3+1.9);
+dim([bbox.min.x,1-LIFT,Wb/2+22],[bbox.max.x,1-LIFT,Wb/2+22],'Length '+ftin(L),[0,0,3]);
+dim([bbox.min.x-8,-LIFT,0],[bbox.min.x-8,Hh,0],'Height '+ftin(Hh+LIFT),[3,0,0]).position.x-=14;
+dim([bbox.max.x+10,1,-Wb/2],[bbox.max.x+10,1,Wb/2],'Body '+ftin(Wb),[3,0,0]).position.x+=16;
+dim([bbox.max.x+24,1,-Ww/2],[bbox.max.x+24,1,Ww/2],'At wheels '+ftin(Ww),[3,0,0]).position.x+=20;
+const manTop=72; dim([-62-12,-LIFT,28],[-62-12,manTop-LIFT,28],'Guy '+ftin(manTop),[3,0,0]).position.x-=14;
+// bed: from back wall cushion to front of driver cushion
+dim([-29,FLOORY+CT+8,0],[45,FLOORY+CT+8,0],'Floor bed '+ftin(74),[0,3,0],bedDims);
+{const inf=document.getElementById('info'); inf.innerHTML='<b>Nomad Micro-RV</b> · '+ftin(L)+' long · '+ftin(Hh+LIFT)+' tall <span style="opacity:.6">ⓘ</span><span class="more"> · '+ftin(Wb)+' body ('+ftin(Ww)+' at the wheels) · 6 in ground clearance · floor bed '+ftin(74)+'. Drag to spin, pinch to zoom.</span>'; inf.onclick=()=>inf.classList.toggle('open');}
+let showDims=true; document.getElementById('dims').onclick=e=>{showDims=!showDims; e.target.classList.toggle('on',showDims);};
+
+// ---- every part has its own control; the mode buttons are just presets ----
+const S={cabUp:0,hatch:0,kitchen:0,ff:0,rf:0,driver:1,pass:0,sleeper:0,dog:0,fdoor:0,rdoor:0,shades:0,lights:1,led:1,solar:1,man:1};
+window.S=S;
+let cur={ff:0,rf:0,fdoor:0,rdoor:0,hatch:0,kit:0,cab:0}, xray=false;
+const lerp=(a,b,t)=>a+(b-a)*t;
+const beams=[], lenses=[]; body.traverse(o=>{ if(o.isSpotLight) beams.push(o); if(o.isMesh&&o.material.emissive&&o.material.emissive.getHex()===0xfff3d6) lenses.push(o); });
+function apply(){
+  const ff=cur.ff, rf=cur.rf, FY=FLOORY+CT/2, DROP=FLOORY+CT-SEAT;
+  seatRail.position.set(seatOff*(1-ff)+14*ff, DROP*ff, 0);           // front seat: upright, or flat on the floor under the wheel
+  dPivot.rotation.z=lerp(-Math.PI/2+.22,0,ff); dPivot.position.y=lerp(SEAT,SEAT-CT/2,ff);
+  dBase.visible=ff<.5; benchBase.visible=rf<.5;
+  benchCush.position.set(lerp(-2,-2,rf),lerp(SEAT-CT/2,FY,rf),0);    // back seat: upright, or flat
+  bbPivot.position.set(lerp(-13,-29,rf),lerp(SEAT,FY,rf),0); bbPivot.rotation.z=lerp(Math.PI/2,0,rf);
+  sitter.visible=!!S.driver&&ff<.05; rider.visible=!!S.pass&&rf<.05;
+  sleeper.visible=!!S.sleeper&&ff>.97&&rf>.97; dog.visible=!!S.dog&&rf>.97;
+  shades.visible=!!S.shades; table.visible=false;
+  dims.visible=showDims; bedDims.visible=showDims&&ff>.97&&rf>.97;
+  for(const d of doors){ d.fdG.rotation.y=d.sg*lerp(0,1.2,cur.fdoor); d.sl.rotation.y=-d.sg*lerp(0,1.2,cur.rdoor); }
+  for(const l of beams) l.visible=!!S.lights; for(const l of lenses) l.material.emissiveIntensity=S.lights?1.6:0;
+  led.material.emissiveIntensity=S.led?1.5:0; ledLight.visible=!!S.led;
+  sp.visible=spLines.visible=true;   // solar panel is always on (Matt 12/2)
+  hatchG.rotation.z=lerp(0,-2.6,cur.hatch);   // opens ~150 deg (clears a 6 ft cook), up and over, so you can stand and cook under it
+  { const k=cur.kit, out=Math.min(1,k*2), down=Math.max(0,k*2-1);
+    kit.position.set(lerp(-24,-46,out),lerp(13,0,down),0); kit.userData.legs.visible=k>.97; kit.visible=k>.02; }   // kitchen lives up in the top storage, slides out, then folds down
+  // storage cabinet is fixed; it can't fold (Matt 12/2)
+}
+const PRESETS={
+  drive:{cabUp:0,ff:0,rf:0,driver:1,pass:0,sleeper:0,dog:0,fdoor:0,rdoor:0,shades:0},
+  day:  {cabUp:0,ff:0,rf:0,driver:1,pass:0,sleeper:0,dog:0,fdoor:1,rdoor:1,shades:0},
+  bed:  {ff:1,rf:1,driver:0,pass:0,sleeper:1,dog:0,fdoor:1,rdoor:1,shades:1},
+  dog:  {cabUp:0,ff:0,rf:1,driver:1,pass:0,sleeper:0,dog:1,fdoor:0,rdoor:1,shades:0},
+};
+// parts panel
+const PARTS=[['ff','Front seat flat'],['rf','Back seat flat'],['driver','Driver'],['pass','Passenger'],['sleeper','Person sleeping'],['dog','Dog'],
+  ['fdoor','Front doors open'],['rdoor','Back doors open'],['shades','Window shades'],['hatch','Hatchback open'],['kitchen','Kitchen out'],['lights','Headlights on'],['led','Storage light on'],['man','Guy standing outside']];
+const panel=document.createElement('div'); panel.id='parts';
+panel.className='pop glass';
+panel.innerHTML=PARTS.map(([k,t])=>`<label class="ck"><input type="checkbox" data-k="${k}">${t}</label>`).join('');
+document.body.appendChild(panel);
+
+window.__sync=()=>sync();
+function sync(){ man.visible=!!S.man; panel.querySelectorAll('input').forEach(i=>i.checked=!!S[i.dataset.k]); const dbtn=document.getElementById('doors'); const op=S.fdoor||S.rdoor; dbtn.classList.toggle('on',!!op); dbtn.textContent=op?'Doors closed':'Doors open'; }
+panel.querySelectorAll('input').forEach(i=>i.onchange=()=>{ S[i.dataset.k]=i.checked?1:0;
+  if(i.dataset.k==='sleeper'&&i.checked){S.ff=1;S.rf=1;S.driver=0;S.pass=0;S.dog=0;}      // a sleeper needs the bed down
+  if((i.dataset.k==='hatch'||i.dataset.k==='kitchen')&&i.checked){ setRear(2); S.hatch=1; }
+  if(i.dataset.k==='hatch'&&!i.checked) S.kitchen=0;
+  if(i.dataset.k==='dog'&&i.checked){S.rf=1;S.pass=0;S.sleeper=0;}                              // dog needs the back seat flat
+  document.querySelectorAll('[data-m]').forEach(o=>o.classList.remove('on')); sync(); });
+document.querySelectorAll('[data-m]').forEach(bt=>bt.onclick=()=>{
+  document.querySelectorAll('[data-m]').forEach(o=>o.classList.remove('on')); bt.classList.add('on');
+  Object.assign(S,PRESETS[bt.dataset.m]); sync();
+});
+document.getElementById('doors').onclick=()=>{ const op=!(S.fdoor||S.rdoor); S.fdoor=S.rdoor=op?1:0; sync(); };
+document.getElementById('xray').onclick=e=>{xray=!xray; e.target.classList.toggle('on',xray);
+  for(const m of [M.blue,M.silver]){ m.transparent=xray; m.opacity=xray?.14:1; m.depthWrite=!xray; }
+  M.glass.opacity=xray?.06:.55; lining.visible=!xray;
+  for(const m of Object.values(M)) m.needsUpdate=true; };
+sync();
+function fly(p,t){const s=cam.position.clone(),st=ctl.target.clone();let k=0;const f=()=>{k=Math.min(1,k+.05);cam.position.lerpVectors(s,p,k);ctl.target.lerpVectors(st,t,k);if(k<1)requestAnimationFrame(f)};f();}
+const fitK=()=>{const a=innerWidth/innerHeight; return a<1?Math.min(2.3,1.15/a):1;};
+const flyFit=(p,t)=>fly(p.clone().sub(t).multiplyScalar(fitK()).add(t),t);
+document.getElementById('top').onclick=()=>flyFit(new THREE.Vector3(0,240,1),new THREE.Vector3(-10,20,0));
+document.getElementById('drv').onclick=()=>{ if(xray) document.getElementById('xray').click(); fly(new THREE.Vector3(14,SEAT+30,0),new THREE.Vector3(31,RH-5,0)); };
+document.getElementById('side').onclick=()=>flyFit(new THREE.Vector3(-14,26,200),new THREE.Vector3(-14,22,0));
+apply();
+(function loop(){
+  requestAnimationFrame(loop);
+  for(const k of ['ff','rf','fdoor','rdoor','hatch','cabUp']){ const c=k==='cabUp'?'cab':k; cur[c]=Math.abs(cur[c]-S[k])>.002?cur[c]+(S[k]-cur[c])*.1:S[k]; }
+  { const kt=(S.kitchen&&cur.hatch>.9)?1:0; cur.kit=Math.abs(cur.kit-kt)>.002?cur.kit+(kt-cur.kit)*.08:kt; }
+  apply(); ctl.update();
+  r.setRenderTarget(rt); r.render(scene,rearCam); r.setRenderTarget(null);   // backup camera feed
+  r.render(scene,cam);
+})();
+addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();r.setSize(innerWidth,innerHeight);});
+// glass pop-up menus (Matt 12/2: too much covering the screen on the phone)
+{ const ui=document.getElementById('ui'), mk=id=>{const d=document.createElement('div'); d.id=id; d.className='pop glass'; document.body.appendChild(d); return d;};
+  const modes=mk('popModes'), views=mk('popViews');
+  for(const q of ['[data-m]','#doors','#xray','#rear']) document.querySelectorAll(q).forEach(b=>modes.appendChild(b));
+  const sl=ui.querySelector('label'); sl.className='slide'; sl.removeAttribute('style'); modes.appendChild(sl);
+  for(const q of ['#side','#top','#drv']) views.appendChild(document.querySelector(q));
+  const home=document.createElement('button'); home.textContent='Start view'; home.onclick=()=>frame(true); views.prepend(home);
+  const pops={Modes:modes,Views:views,Parts:panel}; const tabs={};
+  for(const [n,el] of Object.entries(pops)){ const b=document.createElement('button'); b.textContent=n+' ▾'; tabs[n]=b; ui.insertBefore(b,document.getElementById('dims'));
+    b.onclick=e=>{e.stopPropagation(); const o=!el.classList.contains('open'); for(const [m,x] of Object.entries(pops)){x.classList.remove('open'); tabs[m].classList.remove('on');} if(o){el.classList.add('open'); b.classList.add('on');}}; }
+  for(const el of Object.values(pops)) el.addEventListener('pointerdown',e=>e.stopPropagation());
+  for(const b of views.querySelectorAll('button')) b.addEventListener('click',()=>{views.classList.remove('open'); tabs.Views.classList.remove('on');});
+  r.domElement.addEventListener('pointerdown',()=>{ for(const [m,x] of Object.entries(pops)){x.classList.remove('open'); tabs[m].classList.remove('on');} });
+}
+// start view fits the whole camper + the standing guy, also on a tall phone screen
+function frame(anim){ const a=innerWidth/innerHeight, k=a<1?Math.min(2.3,1.15/a):1; const t=new THREE.Vector3(-18,12,8), p=new THREE.Vector3(70,62,215).sub(new THREE.Vector3(-14,28,0)).multiplyScalar(k).add(t); if(anim) fly(p,t); else {cam.position.copy(p); ctl.target.copy(t); ctl.update();} }
+frame(false);
+window.__scene=scene; window.__cam=cam; window.__view=(a,b)=>{cam.position.set(...a); ctl.target.set(...b); ctl.update();};   // used by the photo capture script
+window.__ready=true; 
+</script></body></html>
