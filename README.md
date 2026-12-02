@@ -43,10 +43,6 @@ A wood cabinet runs across the back wall with push latches, an LED strip and net
 | ![Floor bed](images/4-floor-bed.jpg) | ![Kitchen out](images/5-kitchen-out.jpg) |
 | ![Back with cargo box](images/6-back-cargo-box.jpg) | |
 
-## Built to bolt together
-
-No soldering and no welding. Every part bolts, clamps or plugs together, so anyone with hand tools can build one and fix it on the road.
-
 ## Where it stands
 
 This is an open design concept. The 3D model in `docs/` is the source of truth for every size, and it changes as the design gets better. If you build vehicles, batteries or campers and want to help make it real, open an issue.
